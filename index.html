@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RT-IoT2022 ML Lab — CRISP-DM 網路吞吐量線性回歸分析</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <!-- Ambient Background Glows -->
+  <div class="bg-glow bg-glow-top"></div>
+  <div class="bg-glow bg-glow-right"></div>
+  <div class="bg-glow bg-glow-bottom"></div>
+
+  <!-- Sticky Top Navbar -->
+  <header class="navbar">
+    <div class="navbar-inner">
+      <div class="brand">
+        <div class="brand-badge">IoT</div>
+        <div class="brand-text">
+          <div class="brand-title">RT-IoT2022 ML Lab</div>
+          <div class="brand-sub">CRISP-DM 特徵選擇與多元線性回歸</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="主要功能頁籤">
+        <button class="nav-tab active" data-tab="compare" role="tab" aria-selected="true">
+          <span class="tab-icon">📈</span> 5條折線與區間比較
+        </button>
+        <button class="nav-tab" data-tab="matrix" role="tab" aria-selected="false">
+          <span class="tab-icon">📊</span> 數據與OLS矩陣
+        </button>
+        <button class="nav-tab" data-tab="simulator" role="tab" aria-selected="false">
+          <span class="tab-icon">⚡</span> 流量異常模擬器
+        </button>
+        <button class="nav-tab" data-tab="dataset" role="tab" aria-selected="false">
+          <span class="tab-icon">🗂️</span> 資料集與CRISP-DM
+        </button>
+        <button class="nav-tab" data-tab="code" role="tab" aria-selected="false">
+          <span class="tab-icon">💻</span> Kaggle 程式碼
+        </button>
+      </nav>
+
+      <div class="best-model-pill" title="Filter + LassoCV 兩階段特徵選擇最佳模型">
+        <span class="status-dot"></span>
+        <span>最佳模型：k = 12 (Adj R² 0.9184)</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero Header -->
+    <section class="hero">
+      <div class="hero-pill">
+        <span>✨</span> Multiple Linear Regression · Feature Selection &amp; 95% PI
+      </div>
+      <h1 class="hero-title">RT-IoT2022：5 種特徵選擇與吞吐量回歸比較</h1>
+      <p class="hero-subtitle">
+        以 <code>payload_bytes_per_second</code>（經 <code>log(1 + y)</code> 轉換）作為預測目標，探索特徵數量（<em>k</em> = 1 … 18）對多元線性回歸預測力的影響。<br />
+        深入比較 Filter + LassoCV、Filter + RFE、Forward、Mutual Information 與 Backward 的評估軌跡，並以 95% 預測區間實現邊緣端異常預警。
+      </p>
+    </section>
+
+    <!-- 4 KPI Cards (Always visible as top dashboard summary) -->
+    <section class="kpi-grid" aria-label="核心模型指標">
+      <article class="kpi-card kpi-card-featured">
+        <div class="kpi-header">
+          <span class="kpi-label">全域最優特徵數</span>
+          <span class="kpi-icon">🏆</span>
+        </div>
+        <div class="kpi-value">k = 12</div>
+        <div class="kpi-desc">兩階段 Filter + LassoCV 精簡 83 → 12 維</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">最低測試集 RMSE (log)</span>
+          <span class="kpi-icon">📉</span>
+        </div>
+        <div class="kpi-value">0.3418</div>
+        <div class="kpi-desc">相比單純線性回歸 Baseline 降低 46.8% 誤差</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">最高測試集 Adj R²</span>
+          <span class="kpi-icon">🎯</span>
+        </div>
+        <div class="kpi-value">0.9184</div>
+        <div class="kpi-desc">能解釋 91.84% 的 IoT 網路吞吐量變異</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">核心吞吐量驅動變數</span>
+          <span class="kpi-icon">💡</span>
+        </div>
+        <div class="kpi-value kpi-value-accent">Payload + Duration</div>
+        <div class="kpi-desc">正向酬載總量與連線持續時間為決定性因子</div>
+      </article>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 1: 5條折線與 95% CI / PI 比較                                  -->
+    <!-- ================================================================== -->
+    <section id="tab-compare" class="tab-panel active">
+      <!-- Main 5-Line Feature Selection Card (matches screenshot layout) -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">📈</span>
+              特徵數量與模型評估指標（五條折線比較）
+            </h2>
+            <p class="panel-sub">
+              點選下方的方法標籤可動態顯示／隱藏各折線，觀察各特徵選擇策略在特徵數 <em>k</em> = 1 ~ 18 時於測試集的表現差異。
+            </p>
+          </div>
+          <button id="btn-reset-lines" class="btn-outline-cyan" type="button">重設顯示全部</button>
+        </div>
+
+        <!-- Interactive Legend Toggle Pills -->
+        <div id="method-pills" class="legend-pills" role="group" aria-label="切換顯示特徵選擇方法"></div>
+
+        <!-- Side-by-Side Charts -->
+        <div class="charts-grid-2">
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">RMSE by Number of Features (log1p scale)</h3>
+              <span class="metric-tag">越低越好 (Lower is better)</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-rmse"></canvas>
+            </div>
+          </div>
+
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">Adjusted R-squared by Number of Features</h3>
+              <span class="metric-tag">越高越好 (Higher is better)</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-r2"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Second Panel: 95% CI vs 95% PI & Simple vs Multiple Comparison -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">🛡️</span>
+              95% 信賴區間 (CI) 與 95% 預測區間 (PI) 異常流量視覺化
+            </h2>
+            <p class="panel-sub">
+              透過 <code>statsmodels.OLS</code> 計算 95% CI（平均回歸線不確定性）與 95% PI（單筆新流量合理範圍）；當實際觀測值突破 PI 上界即觸發異常預警。
+            </p>
+          </div>
+          <div class="control-group">
+            <div class="segmented-control" role="group" aria-label="模型切換">
+              <button class="seg-btn active" data-model="multi" type="button">多元回歸 OLS (k = 12)</button>
+              <button class="seg-btn" data-model="simple" type="button">單純回歸 Baseline (k = 1)</button>
+            </div>
+            <label class="toggle-chip">
+              <input type="checkbox" id="toggle-anomalies" checked />
+              <span>標示異常流量 (&gt; 95% PI)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="chart-box chart-box-wide">
+          <div class="chart-box-header">
+            <h3 id="cipi-chart-title" class="chart-box-title">Multiple Linear Regression (OLS, k=12) — 95% CI vs 95% PI</h3>
+            <span id="cipi-anomaly-badge" class="metric-tag tag-danger">偵測異常暴增：7 筆 / 65 抽樣連線</span>
+          </div>
+          <div class="chart-canvas-wrap chart-canvas-tall">
+            <canvas id="chart-cipi"></canvas>
+          </div>
+        </div>
+
+        <div class="info-grid-3">
+          <div class="info-mini-card">
+            <div class="info-mini-head">
+              <span class="dot-cyan"></span>
+              <strong>95% 信賴區間 (Confidence Interval, CI)</strong>
+            </div>
+            <p>反映「平均預測值（回歸線本身）」的抽樣不確定性，隨訓練樣本數增加而收窄，因此區間帶寬最窄（圖中淺藍核心帶）。</p>
+          </div>
+          <div class="info-mini-card">
+            <div class="info-mini-head">
+              <span class="dot-indigo"></span>
+              <strong>95% 預測區間 (Prediction Interval, PI)</strong>
+            </div>
+            <p>涵蓋單一筆新 IoT 連線的個別隨機雜訊，寬度必然大於 CI（圖中紫藍外帶）；用於界定正常網路吞吐量的上下容許邊界。</p>
+          </div>
+          <div class="info-mini-card">
+            <div class="info-mini-head">
+              <span class="dot-rose"></span>
+              <strong>異常流量告警機制 (PI Upper Breach)</strong>
+            </div>
+            <p>紅色標記點代表 <code>DOS_SYN_Hping</code>、<code>DDOS_Slowloris</code> 等實際流量顯著衝破 95% PI 上界，可自動觸發 SIEM 告警或限流。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 2: 數據與 OLS 矩陣                                              -->
+    <!-- ================================================================== -->
+    <section id="tab-matrix" class="tab-panel">
+      <!-- Train vs Test Evaluation Matrix -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">📊</span>
+              模型評估矩陣：單純線性回歸 (Baseline) vs 多元線性回歸 (OLS)
+            </h2>
+            <p class="panel-sub">
+              同步比對訓練集（80%）與測試集（20%）在 <code>log(1 + y)</code> 尺度與還原原始尺度（Bytes/s）之誤差，確認模型泛化良好、無過擬合。
+            </p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>模型架構</th>
+                <th>資料集切分</th>
+                <th>特徵數 k</th>
+                <th>R²</th>
+                <th>Adjusted R²</th>
+                <th>MAE (log)</th>
+                <th>MSE (log)</th>
+                <th>RMSE (log)</th>
+                <th>MAE (Bytes/s)</th>
+                <th>RMSE (Bytes/s)</th>
+              </tr>
+            </thead>
+            <tbody id="model-comparison-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="charts-grid-2 mt-24">
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">Train vs Test RMSE (log1p) 過擬合檢驗</h3>
+              <span class="metric-tag">訓練／測試貼近代表無過擬合</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-train-test-rmse"></canvas>
+            </div>
+          </div>
+
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">標準化 OLS 回歸係數影響力 (|β| 排序)</h3>
+              <span class="metric-tag">藍：正向推升 / 橘：負向壓低</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-ols-beta"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- OLS Coefficients Detailed Table -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">🧮</span>
+              多元線性回歸（statsmodels.OLS）係數與共線性檢定表
+            </h2>
+            <p class="panel-sub">
+              經過 Filter（移除 |r| &gt; 0.95）與 LassoCV 精選後，12 個關鍵特徵皆達統計顯著（p &lt; 0.0001），且膨脹因子 VIF 均小於 3.5，成功消除多重共線性。
+            </p>
+          </div>
+          <div class="search-box">
+            <input type="text" id="ols-search" placeholder="搜尋特徵名稱或說明..." aria-label="搜尋 OLS 特徵" />
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>特徵欄位</th>
+                <th>類別</th>
+                <th>標準化係數 β</th>
+                <th>標準誤 SE</th>
+                <th>t-統計量</th>
+                <th>p-value</th>
+                <th>VIF</th>
+                <th>實務意義解讀</th>
+              </tr>
+            </thead>
+            <tbody id="ols-coef-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 3: 流量異常模擬器 (Edge Gateway Live Simulator)                 -->
+    <!-- ================================================================== -->
+    <section id="tab-simulator" class="tab-panel">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">⚡</span>
+              邊緣閘道器（Edge Gateway）即時吞吐量與 95% PI 異常模擬器
+            </h2>
+            <p class="panel-sub">
+              模擬 Zeek Flowmeter 即時送入的單次網路連線特徵，即時推估 <code>payload_bytes_per_second</code>、95% CI 與 95% PI，並檢驗實際流量是否觸發 SIEM 異常預警。
+            </p>
+          </div>
+        </div>
+
+        <!-- Quick Presets -->
+        <div class="preset-bar">
+          <span class="preset-label">快速套用情境：</span>
+          <div id="simulator-presets" class="preset-buttons"></div>
+        </div>
+
+        <div class="sim-layout">
+          <!-- Left Controls -->
+          <div class="sim-controls">
+            <div class="sim-section-title">1. 通訊協定與服務類型 (One-Hot Features)</div>
+            <div class="sim-select-row">
+              <div class="form-field">
+                <label for="sim-proto">通訊協定 (proto)</label>
+                <select id="sim-proto">
+                  <option value="tcp">TCP (proto_tcp = 1)</option>
+                  <option value="udp">UDP</option>
+                  <option value="icmp">ICMP (基準類)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="sim-service">應用層服務 (service)</label>
+                <select id="sim-service">
+                  <option value="mqtt">MQTT (感測器輕量傳輸)</option>
+                  <option value="http">HTTP (API / 網頁回傳)</option>
+                  <option value="other">Other / 未標記服務 (-)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sim-section-title">2. 網路封包層級特徵 (Zeek Flowmeter)</div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-fwd-payload">正向酬載總大小 <code>fwd_pkts_payload.tot</code></label>
+                <span id="val-fwd-payload" class="slider-val">240 B</span>
+              </div>
+              <input type="range" id="sim-fwd-payload" min="20" max="12000" step="20" value="240" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-duration">連線持續時間 <code>flow_duration</code></label>
+                <span id="val-duration" class="slider-val">4.80 s</span>
+              </div>
+              <input type="range" id="sim-duration" min="0.02" max="10" step="0.02" value="4.8" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-pkts-sec">每秒正向封包數 <code>fwd_pkts_per_sec</code></label>
+                <span id="val-pkts-sec" class="slider-val">12 pkts/s</span>
+              </div>
+              <input type="range" id="sim-pkts-sec" min="1" max="800" step="1" value="12" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-bwd-payload">反向回應酬載 <code>bwd_pkts_payload.tot</code></label>
+                <span id="val-bwd-payload" class="slider-val">180 B</span>
+              </div>
+              <input type="range" id="sim-bwd-payload" min="0" max="6000" step="20" value="180" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-iat">平均封包間隔 <code>flow_iat.avg</code></label>
+                <span id="val-iat" class="slider-val">0.420 s</span>
+              </div>
+              <input type="range" id="sim-iat" min="0.002" max="1.0" step="0.002" value="0.42" />
+            </div>
+
+            <div class="sim-section-title">3. 實際觀測流量（用以測試 95% PI 告警）</div>
+            <div class="slider-group slider-group-observed">
+              <div class="slider-head">
+                <label for="sim-observed">實際觀測吞吐量 <code>Observed payload_bytes_per_second</code></label>
+                <span id="val-observed" class="slider-val text-cyan">105 B/s</span>
+              </div>
+              <input type="range" id="sim-observed" min="10" max="250000" step="10" value="105" />
+            </div>
+          </div>
+
+          <!-- Right Telemetry Output -->
+          <div class="sim-output">
+            <div id="sim-alert-banner" class="alert-banner alert-normal">
+              <div class="alert-icon" id="sim-alert-icon">✅</div>
+              <div>
+                <div class="alert-title" id="sim-alert-title">正常流量 — 落於 95% 預測區間內</div>
+                <div class="alert-desc" id="sim-alert-desc">實測吞吐量符合該連線特徵之預期分佈，無須觸發限流或資安事件。</div>
+              </div>
+            </div>
+
+            <div class="sim-metrics-grid">
+              <div class="sim-metric-box">
+                <span class="sim-metric-label">OLS 預測吞吐量 (還原尺度)</span>
+                <strong id="out-pred-bps" class="sim-metric-val">112.4 B/s</strong>
+                <span id="out-pred-log" class="sim-metric-sub">log(1+y) = 4.731</span>
+              </div>
+              <div class="sim-metric-box">
+                <span class="sim-metric-label">95% 信賴區間 (CI)</span>
+                <strong id="out-ci-bps" class="sim-metric-val text-cyan">98 – 129 B/s</strong>
+                <span id="out-ci-log" class="sim-metric-sub">log: [4.59, 4.87]</span>
+              </div>
+              <div class="sim-metric-box">
+                <span class="sim-metric-label">95% 預測區間 (PI) 上下界</span>
+                <strong id="out-pi-bps" class="sim-metric-val text-indigo">54 – 231 B/s</strong>
+                <span id="out-pi-log" class="sim-metric-sub">log: [4.01, 5.45]</span>
+              </div>
+              <div class="sim-metric-box">
+                <span class="sim-metric-label">實際觀測值 vs PI 上界比值</span>
+                <strong id="out-ratio" class="sim-metric-val">0.45×</strong>
+                <span id="out-ratio-sub" class="sim-metric-sub">&le; 1.00× 為安全區間</span>
+              </div>
+            </div>
+
+            <!-- Visual Interval Gauge -->
+            <div class="gauge-card">
+              <div class="gauge-header">
+                <span>95% CI / 95% PI 區間落點儀表板（log1p 尺度）</span>
+                <span id="gauge-observed-log" class="mono-text">Observed log(1+y): 4.66</span>
+              </div>
+              <div class="gauge-track">
+                <div id="gauge-pi-band" class="gauge-band-pi"></div>
+                <div id="gauge-ci-band" class="gauge-band-ci"></div>
+                <div id="gauge-mean-pin" class="gauge-pin-mean" title="OLS 預測均值"></div>
+                <div id="gauge-obs-pin" class="gauge-pin-obs" title="實際觀測流量"></div>
+              </div>
+              <div class="gauge-legend">
+                <span><i class="swatch swatch-pi"></i> 95% PI 正常容許帶</span>
+                <span><i class="swatch swatch-ci"></i> 95% CI 均值帶</span>
+                <span><i class="swatch swatch-mean"></i> OLS 預測值</span>
+                <span><i class="swatch swatch-obs"></i> 實際觀測落點</span>
+              </div>
+            </div>
+
+            <div class="edge-note">
+              <strong>邊緣部署算力優勢：</strong> 此預測僅執行 12 維特徵之點積運算（<code>wᵀx + b</code>），單筆推論耗時 &lt; 0.05 ms，可直接內嵌於 Raspberry Pi / OpenWrt IoT 閘道器。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 4: 資料集檢視與 CRISP-DM 六階段報告                             -->
+    <!-- ================================================================== -->
+    <section id="tab-dataset" class="tab-panel">
+      <!-- CRISP-DM 6-Stage Framework -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">🧭</span>
+              CRISP-DM 六階段完整方法論報告
+            </h2>
+            <p class="panel-sub">
+              涵蓋從商業問題重新定義（分類轉回歸）、資料探索與防洩漏前處理、兩階段特徵選擇、區間評估至 Edge Gateway 部署之端到端設計。
+            </p>
+          </div>
+        </div>
+
+        <div id="crisp-dm-grid" class="crisp-grid"></div>
+      </div>
+
+      <!-- EDA Distribution Transformation Charts -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">📐</span>
+              EDA 關鍵發現：目標變數右偏分佈與 log(1 + y) 轉換對照
+            </h2>
+            <p class="panel-sub">
+              原始 <code>payload_bytes_per_second</code> 呈現極端右偏（偏態係數 &gt; 14），取 <code>np.log1p</code> 後顯著收斂為類常態分佈，大幅改善線性回歸殘差假設。
+            </p>
+          </div>
+        </div>
+
+        <div class="charts-grid-2">
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">原始尺度分佈 (payload_bytes_per_second)</h3>
+              <span class="metric-tag tag-warn">高度右偏 (Right-Skewed)</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-dist-raw"></canvas>
+            </div>
+          </div>
+          <div class="chart-box">
+            <div class="chart-box-header">
+              <h3 class="chart-box-title">對數轉換後分佈 log(1 + y)</h3>
+              <span class="metric-tag tag-good">近似常態，適合 OLS 擬合</span>
+            </div>
+            <div class="chart-canvas-wrap">
+              <canvas id="chart-dist-log"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sample RT-IoT2022 Dataset Explorer -->
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">🗂️</span>
+              RT-IoT2022 雙向流量資料樣本檢視（Zeek Flowmeter）
+            </h2>
+            <p class="panel-sub">
+              展示真實 IoT 設備與模擬攻擊流量之核心欄位；建模訓練時 <code>Attack_type</code> 僅作事後驗證對照，絕不輸入模型以防資料洩漏。
+            </p>
+          </div>
+          <div class="filter-bar">
+            <select id="filter-attack" aria-label="篩選流量類型">
+              <option value="all">全部類型 (Attack_type)</option>
+              <option value="MQTT_Publish">MQTT_Publish (正常)</option>
+              <option value="Thing_Speak">Thing_Speak (正常)</option>
+              <option value="Wipro_bulb">Wipro_bulb (正常)</option>
+              <option value="Alexa">Alexa (正常)</option>
+              <option value="DOS_SYN_Hping">DOS_SYN_Hping (攻擊)</option>
+              <option value="DDOS_Slowloris">DDOS_Slowloris (攻擊)</option>
+              <option value="ARP_poisioning">ARP_poisioning (攻擊)</option>
+              <option value="NMAP_TCP_scan">NMAP_TCP_scan (攻擊)</option>
+            </select>
+            <select id="filter-proto" aria-label="篩選通訊協定">
+              <option value="all">全部協定 (proto)</option>
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Flow ID</th>
+                <th>proto</th>
+                <th>service</th>
+                <th>Attack_type (事後標籤)</th>
+                <th>flow_duration (s)</th>
+                <th>fwd_payload (B)</th>
+                <th>fwd_pkts/s</th>
+                <th>payload_bytes/s (Y)</th>
+                <th>log(1+Y)</th>
+                <th>95% PI 判定</th>
+              </tr>
+            </thead>
+            <tbody id="dataset-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 5: Kaggle Notebook Python 完整程式碼                            -->
+    <!-- ================================================================== -->
+    <section id="tab-code" class="tab-panel">
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">
+              <span class="panel-title-icon">💻</span>
+              Kaggle Notebook 可直接執行之完整 Python 程式碼
+            </h2>
+            <p class="panel-sub">
+              包含資料清理、排除 <code>Attack_type</code> 洩漏、<code>np.log1p</code> 轉換、兩階段特徵選擇（Filter + LassoCV）、<code>statsmodels.OLS</code> 評估與 95% CI / 95% PI 視覺化。
+            </p>
+          </div>
+          <div class="control-group">
+            <button id="btn-copy-code" class="btn-outline-cyan" type="button">📋 複製完整程式碼</button>
+            <button id="btn-download-code" class="btn-solid-blue" type="button">⬇️ 下載 .py 檔</button>
+          </div>
+        </div>
+
+        <div class="code-container">
+          <div class="code-topbar">
+            <div class="code-dots">
+              <span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span>
+              <span class="code-filename">rt_iot2022_kaggle.py</span>
+            </div>
+            <span class="code-lang">Python 3 · scikit-learn · statsmodels</span>
+          </div>
+          <pre class="code-pre"><code id="kaggle-code-block"></code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>RT-IoT2022 ML Lab · CRISP-DM Linear Regression &amp; 95% Prediction Interval Anomaly Detection Dashboard</p>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
